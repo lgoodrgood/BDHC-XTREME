@@ -978,36 +978,38 @@ function start() {
     for(let step=0;step<4;step++)box(camp,7.54,-3.78+step*.30,porchStepGround,
       2.07,.31,(largeFloor-porchStepGround)*(step+1)/4,timber);
   }
-  // The small woodshed sits on the drive side. Show the stacked log ends at its open front.
-  const shed=[], sw=4.6,sd=3.25,sx=-sw/2,sy=-sd/2;
-  const shedFloor=0;
-  const shedWood=[.42,.31,.22], shedRoof=[.25,.36,.30];
-  box(shed,sx,sy,shedFloor-.12,sw,sd,.12,[.34,.32,.27]);
-  box(shed,sx,sy+sd-.12,shedFloor,sw,.12,2.12,shedWood);
-  box(shed,sx,sy,shedFloor,.13,sd,2.41,shedWood);
-  box(shed,sx+sw-.13,sy,shedFloor,.13,sd,2.41,shedWood);
-  for(const x of [sx,sx+sw-.12])box(shed,x,sy,shedFloor,.13,.13,2.41,timber);
-  quad(shed,[sx-.24,sy-.35,shedFloor+2.47],[sx+sw+.24,sy-.35,shedFloor+2.47],
-    [sx+sw+.24,sy+sd+.25,shedFloor+2.12],[sx-.24,sy+sd+.25,shedFloor+2.12],shedRoof);
-  for(let row=0;row<5;row++)for(let k=0;k<12;k++) {
-    const x=sx+.37+k*.315+(row%2)*.13,z=shedFloor+.17+row*.23;
-    const r=.10+random()*.025;
+  // Left is measured from the open front, looking into the shed.
+  const shed=[],sw=4.6,sd=3.25,sx=-sw/2,sy=-sd/2;
+  const shedWallBack=4.24,shedRoofFront=4.94,shedWood=[.42,.31,.22],shedRoof=[.25,.36,.30];
+  box(shed,sx,sy,-.12,sw,sd,.12,[.34,.32,.27]);
+  box(shed,sx,sy+sd-.12,0,sw,.12,shedWallBack,shedWood);
+  for(const x of [sx,sx+sw-.13]) {
+    box(shed,x,sy,0,.13,sd,shedWallBack,shedWood);
+    box(shed,x,sy,0,.13,.14,4.82,timber);
+    for(const face of [x,x+.13])
+      triangle(shed,[face,sy,shedWallBack],[face,sy,4.85],[face,sy+sd,shedWallBack],shedWood);
+  }
+  quad(shed,[sx-.24,sy-.35,shedRoofFront],[sx+sw+.24,sy-.35,shedRoofFront],
+    [sx+sw+.24,sy+sd+.25,shedWallBack],[sx-.24,sy+sd+.25,shedWallBack],shedRoof);
+  const firewoodDepth=4,logLength=.43;
+  for(let depth=0;depth<firewoodDepth;depth++)for(let row=0;row<9;row++)for(let k=0;k<12;k++) {
+    const x=sx+.19+depth*logLength,y=sy+.31+k*.227+(row%2)*.085,z=.12+row*.205;
+    const r=.086+random()*.023;
     const tint=[.69,.48,.27].map(v=>v*(.82+random()*.26));
     for(let face=0;face<7;face++) {
       const a=face*Math.PI*2/7,b=(face+1)*Math.PI*2/7;
-      const tip=(angle)=>[x+Math.cos(angle)*r,sy+.20,z+Math.sin(angle)*r];
-      triangle(shed,[x,sy+.20,z],tip(a),tip(b),tint);
-      if(face<4) {
-        const one=tip(a),two=tip(b),length=.47+(k%3)*.10;
-        quad(shed,one,two,[two[0],two[1]+length,two[2]],[one[0],one[1]+length,one[2]],[.35,.25,.16]);
-      }
+      const tip=(angle,end)=>[end,y+Math.cos(angle)*r,z+Math.sin(angle)*r];
+      if(depth===firewoodDepth-1)
+        triangle(shed,[x+logLength,y,z],tip(a,x+logLength),tip(b,x+logLength),tint);
+      if(depth===firewoodDepth-1||row===8||k===0||k===11)
+        quad(shed,tip(a,x),tip(b,x),tip(b,x+logLength),tip(a,x+logLength),[.35,.25,.16]);
     }
   }
   function facesDrive(point) {
     return Math.atan2(campAdditions.centre[1]-point[1],campAdditions.centre[0]-point[0])+Math.PI/2;
   }
-  function addition(point,model,width,depth) {
-    const angle=facesDrive(point),c=Math.cos(angle),s=Math.sin(angle);
+  function addition(point,model,width,depth,angle=facesDrive(point)) {
+    const c=Math.cos(angle),s=Math.sin(angle);
     const corners=[[-width/2,-depth/2],[width/2,-depth/2],[-width/2,depth/2],[width/2,depth/2]];
     const base=Math.max(...corners.map(([x,y])=>drape(point[0]+x*c-y*s,point[1]+x*s+y*c)))+.09;
     return {point,model,angle,base};
@@ -1034,7 +1036,7 @@ function start() {
   box(hut,-.53,-1.48,-.15,1.06,.48,.16,[.54,.51,.45]);
   const hutMesh=upload(hut);
   const additions=campAdditions.huts.map(point=>addition(point,hutMesh,2,2.2));
-  additions.push(addition(campAdditions.shed,upload(shed),sw,sd));
+  additions.push(addition(campAdditions.shed,upload(shed),sw,sd,facesDrive(campAdditions.shed)-22*Math.PI/180));
   for(const item of additions.slice(0,2)) {
     const c=Math.cos(item.angle),sn=Math.sin(item.angle);
     const slabs=[];
