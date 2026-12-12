@@ -424,7 +424,7 @@ function start() {
       const px=x+forward*cos-side*sin+.17,py=y+forward*sin+side*cos+.14;
       shadowVertices[offset++]=px;
       shadowVertices[offset++]=py;
-      shadowVertices[offset++]=rideHeight(px,py)+(onBridge(px,py)?.04:.023);
+      shadowVertices[offset++]=rideHeight(px,py)+(inCamp(px,py)?.105:onBridge(px,py)?.055:.054);
       shadowVertices[offset++]=strength;
       shadowVertices[offset++]=0;
       shadowVertices[offset++]=0;
@@ -902,7 +902,7 @@ function start() {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
   }
-  const camp=[], yard=[];
+  const camp=[], yard=[],campLawn=[];
   const campZ=drape(...campPoint);
   const timber=[.42,.28,.15], trim=[.81,.77,.63], glass=[.17,.27,.28];
   function groundInCamp(x,y) {return drape(...campWorld(x,y))-campZ;}
@@ -919,8 +919,8 @@ function start() {
     if(!gravel&&!lawn)continue;
     if(!land(...campWorld(x+.375,y+.375)))continue;
     const tint=gravel?[.46,.43,.36]:[.35,.46,.24];
-    const shade=.88+random()*.18,lift=gravel?.075:.055;
-    quad(yard,yardPoint(x,y,lift),yardPoint(x+.75,y,lift),
+    const shade=.98+.016*Math.sin(x*.41+y*.35)+.010*Math.cos(x*.82-y*.64),lift=gravel?.075:.055;
+    quad(gravel?yard:campLawn,yardPoint(x,y,lift),yardPoint(x+.75,y,lift),
       yardPoint(x+.75,y+.75,lift),yardPoint(x,y+.75,lift),tint.map(value=>value*shade));
   }
   function frontWindow(x,y,z,width,height) {
@@ -1118,7 +1118,7 @@ function start() {
   box(hut,-.53,-1.48,-.15,1.06,.48,.16,[.54,.51,.45]);
   const hutMesh=upload(hut);
   const additions=campAdditions.huts.map(point=>addition(point,hutMesh,2,2.2));
-  const shedAngle=facesDrive(campAdditions.shed)-22*Math.PI/180;
+  const shedAngle=facesDrive(campAdditions.shed)-45*Math.PI/180;
   additions.push(addition(campAdditions.shed,upload(shed),sw,sd,shedAngle));
   for(const item of additions.slice(0,2)) {
     const c=Math.cos(item.angle),sn=Math.sin(item.angle);
@@ -1495,7 +1495,7 @@ function start() {
     state.vx=state.vy=state.speed=state.gas=state.wheelie=state.wheelSpin=0;
     state.bodyZ=null;
   };
-  const meshes=[stand,null,null,features,camp,yard].map(vertices=>vertices?upload(vertices):null);
+  const meshes=[stand,null,null,features,camp,yard,campLawn].map((vertices,i)=>vertices?upload(vertices,i===5?2:i===6?1:0):null);
   const bearStandNames=new Set(['6 Bear Stand','Original Bear Stand (Tiburs)']);
   const bearStandPoint=markers.find(([name])=>name==='6 Bear Stand')[1];
   const treeStand=[];
@@ -2551,6 +2551,7 @@ function start() {
       if(name==='BDHC') {
         if(Math.hypot(x-point[0],y-point[1])<290) {
           draw(meshes[5]);
+          draw(meshes[6]);
           draw(meshes[4],[...campPoint,campZ],campAngle);
         }
       } else {
