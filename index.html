@@ -292,10 +292,21 @@ function start() {
     attribute vec3 position, color;
     uniform vec3 eye, right, up, forward, origin;
     uniform float aspect, heading, pitch, roll;
+    uniform mediump float material;
+    varying mediump vec3 skyRay;
     varying mediump vec3 tint;
     varying mediump float distanceFromCamera;
     varying highp vec2 worldXY;
     void main() {
+      skyRay=vec3(0.0,0.0,1.0);
+      if(material==4.0) {
+        skyRay=forward+right*position.x*aspect/1.42+up*position.y/1.42;
+        gl_Position=vec4(position.xy,0.99,1.0);
+        tint=color;
+        worldXY=position.xy;
+        distanceFromCamera=0.0;
+        return;
+      }
       float s=sin(heading), c=cos(heading);
       float cr=cos(roll), sr=sin(roll), cp=cos(pitch), sp=sin(pitch);
       vec3 local=vec3(position.x,cr*position.y-sr*position.z,sr*position.y+cr*position.z);
@@ -311,7 +322,8 @@ function start() {
   `);
   shader(gl.FRAGMENT_SHADER,`
     precision mediump float;
-    uniform float opacity, material;
+    uniform mediump float opacity,material;
+    varying mediump vec3 skyRay;
     varying mediump vec3 tint;
     varying mediump float distanceFromCamera;
     varying highp vec2 worldXY;
@@ -328,17 +340,47 @@ function start() {
         mix(grain(lattice+vec2(0,1)),grain(lattice+vec2(1,1)),f.x),f.y);
     }
     void main() {
-      float fog=smoothstep(80.0,270.0,distanceFromCamera);
-      vec3 color=tint;
-      if(material>0.5) {
-        float patch=(mottled(worldXY*.50)-.5)*.23;
-        float nearDetail=1.0-smoothstep(15.0,58.0,distanceFromCamera);
-        float grit=(mottled(worldXY*17.0)-.5)*.23*nearDetail;
-        float pebbles=smoothstep(.83,.99,mottled(worldXY*9.0))*nearDetail;
-        color*=1.0+patch+grit;
-        color+=material>1.5?pebbles*vec3(.16,.13,.095):pebbles*vec3(.065,.065,.032);
+      vec3 haze=vec3(.62,.727,.718);
+      if(material==4.0) {
+        vec3 ray=normalize(skyRay);
+        float elevation=max(0.0,ray.z);
+        vec3 sky=mix(haze,vec3(.27,.48,.69),smoothstep(0.0,.80,elevation));
+        float sun=max(0.0,dot(ray,normalize(vec3(-.53,-.22,.72))));
+        sky=mix(sky,vec3(.96,.79,.54),pow(sun,18.0)*.18);
+        float disk=smoothstep(.99945,.99976,sun);
+        sky=mix(sky,vec3(1.0,.95,.78),disk*.83);
+        if(elevation>.09) {
+          highp vec2 cloudUV=ray.xy/(elevation+.28)*2.4;
+          float air=mottled(cloudUV)+.36*mottled(cloudUV*2.9+11.0);
+          float clouds=smoothstep(.66,.96,air)*smoothstep(.09,.32,elevation);
+          sky=mix(sky,vec3(.90,.92,.87),clouds*.56);
+        }
+        gl_FragColor=vec4(sky,1.0);
+        return;
       }
-      gl_FragColor=vec4(mix(color,vec3(.58,.70,.68),fog),opacity);
+      if(material==3.0) {
+        gl_FragColor=vec4(.12,.15,.145,tint.r*opacity);
+        return;
+      }
+      float fog=smoothstep(75.0,270.0,distanceFromCamera);
+      vec3 color=tint;
+      if(material==1.0||material==2.0) {
+        float broad=mottled(worldXY*.12);
+        float patch=(mottled(worldXY*.53)-.5)*.19;
+        float nearDetail=1.0-smoothstep(13.0,48.0,distanceFromCamera);
+        float grit=(mottled(worldXY*19.0)-.5)*.24*nearDetail;
+        float flecks=smoothstep(.77,.98,mottled(worldXY*8.0))*nearDetail;
+        color*=.92+broad*.19+patch+grit;
+        if(material==2.0) {
+          color+=flecks*vec3(.16,.139,.105);
+          color-=vec3(.043,.037,.022)*smoothstep(.56,.83,mottled(worldXY*1.9));
+        } else {
+          float leafLitter=smoothstep(.48,.77,broad);
+          color=mix(color,color*vec3(1.25,1.02,.73),leafLitter*.33);
+          color+=flecks*vec3(.066,.071,.037);
+        }
+      }
+      gl_FragColor=vec4(mix(color,haze,fog),opacity);
     }
   `);
   gl.linkProgram(scene);
@@ -367,6 +409,40 @@ function start() {
     gl.bindBuffer(gl.ARRAY_BUFFER,mesh.buffer);
     gl.vertexAttribPointer(position,3,gl.FLOAT,false,24,0);
     gl.vertexAttribPointer(color,3,gl.FLOAT,false,24,12);
+  }
+  const skyMesh=upload([-1,-1,0,0,0,0, 3,-1,0,0,0,0, -1,3,0,0,0,0],4);
+  const shadowSlices=20;
+  const shadowVertices=new Float32Array(shadowSlices*9*6);
+  const shadowMesh={buffer:gl.createBuffer(),count:shadowSlices*9,material:3};
+  gl.bindBuffer(gl.ARRAY_BUFFER,shadowMesh.buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,shadowVertices,gl.DYNAMIC_DRAW);
+  function drawGroundShadow(x,y,heading,spec) {
+    const cos=Math.cos(heading),sin=Math.sin(heading),size=spec.front-spec.rear;
+    let offset=0;
+    function vertex(angle,level,strength) {
+      const forward=Math.cos(angle)*size*.76*level,side=Math.sin(angle)*spec.track*1.55*level;
+      const px=x+forward*cos-side*sin+.17,py=y+forward*sin+side*cos+.14;
+      shadowVertices[offset++]=px;
+      shadowVertices[offset++]=py;
+      shadowVertices[offset++]=rideHeight(px,py)+(onBridge(px,py)?.04:.023);
+      shadowVertices[offset++]=strength;
+      shadowVertices[offset++]=0;
+      shadowVertices[offset++]=0;
+    }
+    for(let i=0;i<shadowSlices;i++) {
+      const a=i*Math.PI*2/shadowSlices,b=(i+1)*Math.PI*2/shadowSlices;
+      vertex(0,0,.45);vertex(a,.68,.25);vertex(b,.68,.25);
+      vertex(a,.68,.25);vertex(a,1,0);vertex(b,1,0);
+      vertex(a,.68,.25);vertex(b,1,0);vertex(b,.68,.25);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,shadowMesh.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,shadowVertices);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    draw(shadowMesh);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
   }
   function draw(mesh,origin,angle,pitch,roll) {
     bindMesh(mesh,origin,angle,pitch,roll);
@@ -2443,6 +2519,9 @@ function start() {
     gl.uniform3fv(uniform.right,right);
     gl.uniform3fv(uniform.up,cross(right,forward));
     gl.uniform1f(uniform.aspect,width/height);
+    gl.disable(gl.DEPTH_TEST);
+    draw(skyMesh);
+    gl.enable(gl.DEPTH_TEST);
     const eye=[ex,ey,ez];
     const seeThrough=updateTreeVisibility(eye,[x,y,state.bodyZ+.55],dt);
     for(const chunk of chunks) {
@@ -2485,6 +2564,7 @@ function start() {
     drawBears(x,y,now/1000);
     drawLocalLandmarks(x,y,now/1000);
     if(Math.hypot(x-bridgeA[0],y-bridgeA[1])<290)draw(metalBridge);
+    drawGroundShadow(x,y,heading,spec);
     const liftedPitch=state.pitch+state.wheelie;
     const adjustX=spec.rear*(Math.cos(state.pitch)-Math.cos(liftedPitch));
     const adjustZ=spec.rear*(Math.sin(state.pitch)-Math.sin(liftedPitch));
