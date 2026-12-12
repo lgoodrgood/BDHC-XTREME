@@ -137,9 +137,15 @@ function start() {
   const gravelCells=new Set();
   const gravelAt=(x,y)=>gravelCells.has(Math.round(y/trailCell)*trailWidth+Math.round(x/trailCell));
   const newStructures=[...campAdditions.huts,campAdditions.shed,campAdditions.boulder];
-  const hitsNewStructure=(x,y)=>newStructures.some((point,i)=>Math.hypot(x-point[0],y-point[1])<(i===2?2.75:i===3?1.85:1.42));
+  const hitsNewStructure=(x,y)=>{
+    const dx=x-campAdditions.shed[0],dy=y-campAdditions.shed[1];
+    const along=dx*Math.cos(shedAngle)+dy*Math.sin(shedAngle);
+    const across=-dx*Math.sin(shedAngle)+dy*Math.cos(shedAngle);
+    if(Math.abs(along)<sw/2+.45&&Math.abs(across)<sd/2+.45)return true;
+    return newStructures.some((point,i)=>i!==2&&Math.hypot(x-point[0],y-point[1])<(i===3?1.85:1.42));
+  };
   const fixedFeatures=[];
-  const byNewStructure=(x,y)=>newStructures.some(point=>Math.hypot(x-point[0],y-point[1])<3.4)||
+  const byNewStructure=(x,y)=>newStructures.some((point,i)=>Math.hypot(x-point[0],y-point[1])<(i===2?4.25:3.4))||
     fixedFeatures.some(({point,radius})=>Math.hypot(x-point[0],y-point[1])<radius+.7);
   function blocksFixedFeature(x,y) {
     return fixedFeatures.some(({point,angle=0,halfX,halfY,radius})=>{
@@ -979,8 +985,8 @@ function start() {
       2.07,.31,(largeFloor-porchStepGround)*(step+1)/4,timber);
   }
   // Left is measured from the open front, looking into the shed.
-  const shed=[],sw=4.6,sd=3.25,sx=-sw/2,sy=-sd/2;
-  const shedWallBack=4.24,shedRoofFront=4.94,shedWood=[.42,.31,.22],shedRoof=[.25,.36,.30];
+  const shed=[],sw=5.65,sd=4.20,sx=-sw/2,sy=-sd/2;
+  const shedRoofFront=4.94,shedWallBack=shedRoofFront*2/3,shedWood=[.42,.31,.22],shedRoof=[.25,.36,.30];
   box(shed,sx,sy,-.12,sw,sd,.12,[.34,.32,.27]);
   box(shed,sx,sy+sd-.12,0,sw,.12,shedWallBack,shedWood);
   for(const x of [sx,sx+sw-.13]) {
@@ -991,8 +997,8 @@ function start() {
   }
   quad(shed,[sx-.24,sy-.35,shedRoofFront],[sx+sw+.24,sy-.35,shedRoofFront],
     [sx+sw+.24,sy+sd+.25,shedWallBack],[sx-.24,sy+sd+.25,shedWallBack],shedRoof);
-  const firewoodDepth=4,logLength=.43;
-  for(let depth=0;depth<firewoodDepth;depth++)for(let row=0;row<9;row++)for(let k=0;k<12;k++) {
+  const firewoodDepth=4,logLength=.43,logsAlongWall=Math.floor((sd-.65)/.227);
+  for(let depth=0;depth<firewoodDepth;depth++)for(let row=0;row<9;row++)for(let k=0;k<logsAlongWall;k++) {
     const x=sx+.19+depth*logLength,y=sy+.31+k*.227+(row%2)*.085,z=.12+row*.205;
     const r=.086+random()*.023;
     const tint=[.69,.48,.27].map(v=>v*(.82+random()*.26));
@@ -1001,7 +1007,7 @@ function start() {
       const tip=(angle,end)=>[end,y+Math.cos(angle)*r,z+Math.sin(angle)*r];
       if(depth===firewoodDepth-1)
         triangle(shed,[x+logLength,y,z],tip(a,x+logLength),tip(b,x+logLength),tint);
-      if(depth===firewoodDepth-1||row===8||k===0||k===11)
+      if(depth===firewoodDepth-1||row===8||k===0||k===logsAlongWall-1)
         quad(shed,tip(a,x),tip(b,x),tip(b,x+logLength),tip(a,x+logLength),[.35,.25,.16]);
     }
   }
@@ -1036,7 +1042,8 @@ function start() {
   box(hut,-.53,-1.48,-.15,1.06,.48,.16,[.54,.51,.45]);
   const hutMesh=upload(hut);
   const additions=campAdditions.huts.map(point=>addition(point,hutMesh,2,2.2));
-  additions.push(addition(campAdditions.shed,upload(shed),sw,sd,facesDrive(campAdditions.shed)-22*Math.PI/180));
+  const shedAngle=facesDrive(campAdditions.shed)-22*Math.PI/180;
+  additions.push(addition(campAdditions.shed,upload(shed),sw,sd,shedAngle));
   for(const item of additions.slice(0,2)) {
     const c=Math.cos(item.angle),sn=Math.sin(item.angle);
     const slabs=[];
