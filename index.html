@@ -50,7 +50,7 @@ button:disabled{opacity:.45;cursor:default}
 </head>
 <body>
 <canvas id="view" aria-label="3D view of the ATV on the Eagle Lake trail"></canvas>
-<header class="panel"><h1>Eagle Lake ATV</h1><div class="select-row"><label for="standStart">Start at</label><select id="standStart"></select></div><div class="select-row"><label for="vehicleSelect">Vehicle</label><select id="vehicleSelect"><option value="sportsman570">Sportsman 570</option><option value="sportsman1000">Sportsman 1000</option><option value="ranger570">Ranger 570</option></select></div><button id="editClearings" hidden>Edit clearings</button></header>
+<header class="panel"><h1>Eagle Lake ATV</h1><div class="select-row"><label for="standStart">Start at</label><select id="standStart"></select></div><div class="select-row"><label for="vehicleSelect">Vehicle</label><select id="vehicleSelect"><option value="sportsman570">Sportsman 570</option><option value="sportsman1000">Sportsman 1000</option><option value="ranger570">Ranger 570</option><option value="outlawMini">Outlaw Mini</option></select></div><button id="editClearings" hidden>Edit clearings</button></header>
 <aside class="panel" id="nav"><canvas id="map" width="256" height="256" aria-label="Trail minimap"></canvas><button id="mapmode">Full map</button></aside>
 <footer class="panel"><span id="speed">0</span> <small>km/h</small><p>WASD or arrows · Shift to boost · X for light throttle · Space handbrake</p><p>Drag to orbit · Shift + scroll to zoom · C to reset camera</p></footer>
 <details class="panel" id="gps" hidden>
@@ -1356,10 +1356,50 @@ function start() {
   function resizeWheel(radius,width) {
     return upload(wheel.map((value,i)=>i%6===0||i%6===2?value*radius/.33:i%6===1?value*width:value));
   }
+  function outlawMiniBody() {
+    const model=[];
+    const blue=[.105,.29,.76],white=[.93,.93,.89],rubber=[.115,.12,.115],bumper=[.29,.33,.34];
+    const shell=(...args)=>bodyShell(model,...args);
+    shell(-.93,-.33,.28,1.86,.66,.23,rubber);
+    shell(-.88,-.28,.55,1.44,.56,.20,blue);
+    shell(-.84,-.22,.73,.90,.44,.13,[.13,.136,.126]);
+    shell(.11,-.30,.61,.70,.60,.19,blue);
+    shell(.53,-.26,.62,.48,.52,.26,white);
+    shell(.89,-.19,.55,.24,.38,.17,white);
+    for(const side of [-1,1]) {
+      const fenderY=side<0?-.78:.34;
+      shell(.31,fenderY,.47,.79,.44,.22,blue);
+      shell(-1.0,fenderY,.54,.69,.44,.21,blue);
+      shell(-.46,fenderY+.07,.24,.57,.30,.058,rubber);
+      box(model,.954,side<0?-.24:.105,.735,.068,.137,.092,[.92,.94,.86]);
+      box(model,.991,fenderY+.10,.629,.053,.22,.042,[.72,.75,.73]);
+      const panel=side*.299;
+      quad(model,[.10,panel,.66],[.49,panel,.63],[.32,panel,.52],
+        [-.15,panel,.53],white);
+    }
+    box(model,.38,-.042,.79,.072,.084,.30,bumper);
+    box(model,.37,-.37,1.07,.09,.74,.061,rubber);
+    shell(.38,-.13,.98,.19,.26,.11,blue);
+    box(model,1.025,-.27,.30,.095,.54,.082,bumper);
+    for(const y of [-.26,.21])box(model,1.042,y,.36,.065,.05,.19,bumper);
+    const scale=.52;
+    for(let i=0;i<model.length;i+=6) {
+      model[i]*=scale;model[i+1]*=scale;model[i+2]*=scale;
+    }
+    // Keep the safety whip taller than the youth-sized ATV.
+    const x=-.432,y=.24;
+    box(model,x-.009,y-.009,.36,.018,.018,1.08,[.27,.23,.18]);
+    const orange=[1,.32,.025],bright=[1,.43,.043];
+    triangle(model,[x,y-.005,1.45],[x-.287,y-.005,1.32],[x,y-.005,1.23],orange);
+    triangle(model,[x,y+.005,1.45],[x-.287,y+.005,1.32],[x,y+.005,1.23],bright);
+    return upload(model);
+  }
   const vehicles={
     sportsman570:{body:quadBody(false),wheel:quadWheel,rear:-.62,front:.72,track:.59,radius:.33,drive:1,clearance:.14,steering:1.18},
     sportsman1000:{body:quadBody(true),wheel:resizeWheel(.35,1.1),rear:-.67,front:.75,track:.61,radius:.35,drive:1.11,clearance:.16,steering:1.18},
-    ranger570:{body:rangerBody(),wheel:resizeWheel(.38,1.18),rear:-.88,front:.93,track:.69,radius:.38,drive:.94,clearance:.15,steering:1}
+    ranger570:{body:rangerBody(),wheel:resizeWheel(.38,1.18),rear:-.88,front:.93,track:.69,radius:.38,drive:.94,clearance:.15,steering:1},
+    outlawMini:{body:outlawMiniBody(),wheel:resizeWheel(.172,.52),rear:-.322,front:.374,
+      track:.307,radius:.172,drive:1,clearance:.073,steering:1.18,collisionRadius:.40,cameraScale:.79}
   };
   let vehicleType='sportsman570';
   const vehicleSelect=document.querySelector('#vehicleSelect');
@@ -2322,7 +2362,7 @@ function start() {
     state.vy=projected*ny+lateral*nx;
     if(braking&&Math.hypot(state.vx,state.vy)<.12)state.vx=state.vy=0;
     const x=state.x+state.vx*dt,y=state.y+state.vy*dt;
-    if((land(x,y)||onBridge(x,y))&&!hitsGate(x,y)&&!blocksFixedFeature(x,y)&&!hitsNewStructure(x,y)&&!hitsCamp(x,y)&&!hitsStand(x,y)&&!nearbyTree(x,y,.73)&&Math.abs(rideHeight(x,y)-rideHeight(state.x,state.y))<1.4) {
+    if((land(x,y)||onBridge(x,y))&&!hitsGate(x,y)&&!blocksFixedFeature(x,y)&&!hitsNewStructure(x,y)&&!hitsCamp(x,y)&&!hitsStand(x,y)&&!nearbyTree(x,y,spec.collisionRadius??.73)&&Math.abs(rideHeight(x,y)-rideHeight(state.x,state.y))<1.4) {
       state.x=x;state.y=y;
       state.speed=Math.sign(projected)*Math.hypot(state.vx,state.vy);
       if(!handbrake)state.wheelSpin=(state.wheelSpin+projected*dt/spec.radius)%(Math.PI*2);
@@ -2374,7 +2414,7 @@ function start() {
     const cameraHeading=heading+orbit.yaw;
     const cameraElevation=.43+orbit.pitch;
     orbit.distanceScale+=(orbit.zoom-orbit.distanceScale)*(1-Math.exp(-dt*13));
-    const zoom=orbit.distanceScale;
+    const zoom=orbit.distanceScale*(spec.cameraScale??1);
     const radius=(orbit.active?9.2*Math.cos(cameraElevation):8)*zoom;
     const ex=x-Math.cos(cameraHeading)*radius,ey=y-Math.sin(cameraHeading)*radius;
     const groundAtCamera=land(ex,ey)?drape(ex,ey):z;
