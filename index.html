@@ -350,7 +350,7 @@ function start() {
     gl.attachShader(scene,sh);
   }
   shader(gl.VERTEX_SHADER,`
-    attribute vec3 position, color;
+    attribute vec3 position, color, terrainNormal;
     uniform vec3 eye, right, up, forward, origin;
     uniform vec3 sunDirection, lightCenter, lightRight, lightUp;
     uniform float shadowPass;
@@ -362,8 +362,10 @@ function start() {
     varying highp vec2 worldXY;
     varying highp vec3 worldPoint;
     varying highp vec3 lightClip;
+    varying mediump vec3 smoothTerrainNormal;
     void main() {
       skyRay=vec3(0.0,0.0,1.0);
+      smoothTerrainNormal=terrainNormal;
       if(material==4.0) {
         skyRay=forward+right*position.x*aspect/1.42+up*position.y/1.42;
         gl_Position=vec4(position.xy,0.99,1.0);
@@ -415,6 +417,7 @@ function start() {
     varying highp vec2 worldXY;
     varying highp vec3 worldPoint;
     varying highp vec3 lightClip;
+    varying mediump vec3 smoothTerrainNormal;
     float grain(highp vec2 p) {
       highp vec3 hash=fract(vec3(p.x,p.y,p.x)*0.1031);
       hash+=dot(hash,hash.yzx+33.33);
@@ -570,8 +573,10 @@ function start() {
         vec3 dx=dFdx(worldPoint),dy=dFdy(worldPoint);
         vec3 surfaceNormal=cross(dx,dy);
         normal=surfaceNormal/max(length(surfaceNormal),.000001);
+        if(material==1.0&&dot(smoothTerrainNormal,smoothTerrainNormal)>.5)
+          normal=normalize(smoothTerrainNormal);
         vec3 bumped=cross(dx+normal*dFdx(relief),dy+normal*dFdy(relief));
-        normal=bumped/max(length(bumped),.000001);
+        normal=normalize(normal+(bumped-surfaceNormal)/max(length(surfaceNormal),.000001));
       #endif
       float detail=1.0-smoothstep(12.0,57.0,distanceFromCamera);
       if(material==9.0) {
@@ -659,6 +664,7 @@ function start() {
   gl.uniform1f(uniform.shadowTexel,sunTarget?1/sunTarget.size:0);
   const position = gl.getAttribLocation(scene,'position');
   const color = gl.getAttribLocation(scene,'color');
+  const terrainNormal = gl.getAttribLocation(scene,'terrainNormal');
   gl.enableVertexAttribArray(position);
   gl.enableVertexAttribArray(color);
   function upload(vertices,material=0) {
@@ -676,8 +682,14 @@ function start() {
     gl.uniform1f(uniform.roll,roll);
     gl.uniform1f(uniform.spin,spin);
     gl.bindBuffer(gl.ARRAY_BUFFER,mesh.buffer);
-    gl.vertexAttribPointer(position,3,gl.FLOAT,false,24,0);
-    gl.vertexAttribPointer(color,3,gl.FLOAT,false,24,12);
+    if(mesh.indices) {
+      gl.enableVertexAttribArray(terrainNormal);
+    } else {
+      gl.disableVertexAttribArray(terrainNormal);
+      gl.vertexAttrib3f(terrainNormal,0,0,0);
+      gl.vertexAttribPointer(position,3,gl.FLOAT,false,24,0);
+      gl.vertexAttribPointer(color,3,gl.FLOAT,false,24,12);
+    }
   }
   const skyMesh=upload([-1,-1,0,0,0,0, 3,-1,0,0,0,0, -1,3,0,0,0,0],4);
   const shadowSlices=20;
@@ -715,7 +727,21 @@ function start() {
   }
   function draw(mesh,origin,angle,pitch,roll,spin) {
     bindMesh(mesh,origin,angle,pitch,roll,spin);
-    gl.drawArrays(gl.TRIANGLES,0,mesh.count);
+    if(!mesh.indices) {
+      gl.drawArrays(gl.TRIANGLES,0,mesh.count);
+      return;
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.indices);
+    for(const {base,start,count} of mesh.sections) {
+      gl.vertexAttribPointer(position,3,gl.FLOAT,false,36,base*36);
+      gl.vertexAttribPointer(color,3,gl.FLOAT,false,36,base*36+12);
+      gl.vertexAttribPointer(terrainNormal,3,gl.FLOAT,false,36,base*36+24);
+      gl.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,start*2);
+    }
+  }
+  function deleteMesh(mesh) {
+    gl.deleteBuffer(mesh.buffer);
+    if(mesh.indices)gl.deleteBuffer(mesh.indices);
   }
   let seed=33821;
   function random() {
@@ -728,9 +754,6 @@ function start() {
   function quad(out,a,b,c,d,tint) {
     triangle(out,a,b,c,tint);
     triangle(out,a,c,d,tint);
-  }
-  function groundPoint(x,y,lift=0) {
-    return [x*cell,y*cell,heights[y*w+x]*reliefScale/100+lift];
   }
   // Grade the immediate shoulder to the nearest point on the dirt surface.
   const levelDistance=8;
@@ -767,7 +790,7 @@ function start() {
   for(const [index,weight] of trailLoopGrade.cells) {
     heights[index]=Math.round(heights[index]+(trailLoopGrade.level-heights[index])*weight/255);
   }
-  const coarse=1;
+  const terrainStep=.5;
   const chunkMeters=144,chunkSide=chunkMeters/cell;
   const mapChunks=new Map(), dirtByChunk=new Map();
   const chunkKey=(x,y)=>x+','+y;
@@ -776,54 +799,113 @@ function start() {
     if(!dirtByChunk.has(key))dirtByChunk.set(key,[]);
     dirtByChunk.get(key).push(point);
   }
-  function buildGround(cx,cy,stride) {
-    const output=[];
-    const xStart=cx*chunkSide,yStart=cy*chunkSide,xEnd=Math.min((cx+1)*chunkSide,w-1),yEnd=Math.min((cy+1)*chunkSide,h-1);
-    const vertices=new Map();
-    function vertex(x,y) {
-      const i=y*w+x;
-      if(vertices.has(i))return vertices.get(i);
-      const normalZ=heights[i];
-      const left=x>0&&bit(landBits,i-1)?heights[i-1]:normalZ;
-      const right=x<w-1&&bit(landBits,i+1)?heights[i+1]:normalZ;
-      const down=y>0&&bit(landBits,i-w)?heights[i-w]:normalZ;
-      const up=y<h-1&&bit(landBits,i+w)?heights[i+w]:normalZ;
-      const dx=(right-left)*reliefScale/(200*cell),dy=(up-down)*reliefScale/(200*cell);
+  function terrainCurve(before,a,b,after,t) {
+    // Monotone tangents smooth the slope without overshooting the source heights.
+    const delta=b-a,left=a-before,right=after-b;
+    const m0=left*delta>0?2*left*delta/(left+delta):0;
+    const m1=delta*right>0?2*delta*right/(delta+right):0;
+    return a+t*(m0+t*(3*delta-2*m0-m1+t*(m0+m1-2*delta)));
+  }
+  function terrainValue(x,y,fallback) {
+    if(x<0||x>=w||y<0||y>=h||!bit(landBits,y*w+x))return fallback;
+    return heights[y*w+x];
+  }
+  function terrainRow(x,y,t,fallback) {
+    const a=terrainValue(x,y,fallback),b=terrainValue(x+1,y,a);
+    return terrainCurve(terrainValue(x-1,y,a),a,b,terrainValue(x+2,y,b),t);
+  }
+  function terrainHeight(x,y) {
+    const gx=Math.max(0,Math.min(w-1,x/cell)),gy=Math.max(0,Math.min(h-1,y/cell));
+    const ix=Math.min(w-2,Math.floor(gx)),iy=Math.min(h-2,Math.floor(gy));
+    const u=gx-ix,v=gy-iy,base=heights[iy*w+ix];
+    const north=terrainRow(ix,iy,u,base),south=terrainRow(ix,iy+1,u,north);
+    return terrainCurve(terrainRow(ix,iy-1,u,north),north,south,
+      terrainRow(ix,iy+2,u,south),v)*reliefScale/100;
+  }
+  function buildGround(cx,cy) {
+    const step=terrainStep;
+    const xStart=cx*chunkMeters,yStart=cy*chunkMeters;
+    const xEnd=Math.min(xStart+chunkMeters,(w-1)*cell),yEnd=Math.min(yStart+chunkMeters,(h-1)*cell);
+    const cols=Math.round((xEnd-xStart)/step),rows=Math.round((yEnd-yStart)/step),pitch=cols+1;
+    const indices=new Uint16Array(cols*rows*6),sections=[];
+    const tints=new Map();
+    function tintAt(ix,iy) {
+      const i=iy*w+ix;
+      if(tints.has(i))return tints.get(i);
+      const z=heights[i];
+      const dx=(terrainValue(ix+1,iy,z)-terrainValue(ix-1,iy,z))*reliefScale/(200*cell);
+      const dy=(terrainValue(ix,iy+1,z)-terrainValue(ix,iy-1,z))*reliefScale/(200*cell);
       const shade=.70+.37*Math.max(0,(.86-dx*.31+dy*.39)/Math.hypot(1,dx,dy));
-      const colorPatch=.96+.075*Math.sin(x*.031)*Math.sin(y*.026)+.035*Math.cos((x+y)*.097);
-      const px=x*cell,py=y*cell;
+      const patch=.96+.075*Math.sin(ix*.031)*Math.sin(iy*.026)+.035*Math.cos((ix+iy)*.097);
+      const px=ix*cell,py=iy*cell;
       const tint=inOldHouseGrass(px,py)?[.33,.47,.225]:
         inField(px,py)?[.48,.383,.282]:inClearing(px,py)?[.51,.413,.321]:[.39,.302,.223];
-      const point=groundPoint(x,y);
-      // Join fine and coarse chunks at the same edge heights.
-      if(stride===1&&(x===xStart||x===xEnd)&&y%2&&y<h-1&&bit(landBits,i-w)&&bit(landBits,i+w)) {
-        point[2]=(heights[i-w]+heights[i+w])*reliefScale/200;
-      }
-      if(stride===1&&(y===yStart||y===yEnd)&&x%2&&x<w-1&&bit(landBits,i-1)&&bit(landBits,i+1)) {
-        point[2]=(heights[i-1]+heights[i+1])*reliefScale/200;
-      }
-      const colored=[...point,...tint.map(value=>value*shade*colorPatch)];
-      vertices.set(i,colored);
-      return colored;
+      const shaded=tint.map(v=>v*shade*patch);
+      tints.set(i,shaded);
+      return shaded;
     }
-    for(let y=yStart;y+stride<=yEnd;y+=stride)for(let x=xStart;x+stride<=xEnd;x+=stride) {
-      const i=y*w+x;
-      if(!bit(landBits,i)||!bit(landBits,i+stride)||!bit(landBits,i+w*stride)||!bit(landBits,i+w*stride+stride))continue;
-      const a=vertex(x,y),b=vertex(x+stride,y),c=vertex(x+stride,y+stride),d=vertex(x,y+stride);
-      output.push(...a,...b,...c,...a,...c,...d);
+    // Index strips so even a half-metre chunk works with WebGL's 16-bit index format.
+    const stripRows=Math.floor(65535/pitch)-1;
+    let total=0;
+    for(let rowStart=0;rowStart<rows;rowStart+=stripRows) {
+      const start=total,base=rowStart*pitch;
+      for(let row=rowStart;row<Math.min(rows,rowStart+stripRows);row++)for(let col=0;col<cols;col++) {
+        const ix=Math.floor((xStart+col*step)/cell),iy=Math.floor((yStart+row*step)/cell);
+        const i=iy*w+ix;
+        if(!bit(landBits,i)||!bit(landBits,i+1)||!bit(landBits,i+w)||!bit(landBits,i+w+1))continue;
+        const a=(row-rowStart)*pitch+col,b=a+1,c=b+pitch,d=c-1;
+        indices[total++]=a;indices[total++]=b;indices[total++]=c;
+        indices[total++]=a;indices[total++]=c;indices[total++]=d;
+      }
+      if(total>start)sections.push({base,start,count:total-start});
     }
-    return upload(output,1);
+    if(!total)return upload([],1);
+    const vertices=new Float32Array(pitch*(rows+1)*9);
+    // Sample a padded ring once so adjacent chunks compute the same edge normals.
+    const samplePitch=pitch+2;
+    const heightSamples=new Float32Array(samplePitch*(rows+3));
+    for(let row=-1;row<=rows+1;row++)for(let col=-1;col<=cols+1;col++) {
+      heightSamples[(row+1)*samplePitch+col+1]=terrainHeight(xStart+col*step,yStart+row*step);
+    }
+    let offset=0;
+    for(let row=0;row<=rows;row++)for(let col=0;col<=cols;col++) {
+      const x=xStart+col*step,y=yStart+row*step;
+      const ix=Math.min(w-2,Math.floor(x/cell)),iy=Math.min(h-2,Math.floor(y/cell));
+      const u=x/cell-ix,v=y/cell-iy;
+      const a=tintAt(ix,iy),b=tintAt(ix+1,iy),c=tintAt(ix+1,iy+1),d=tintAt(ix,iy+1);
+      vertices[offset++]=x;
+      vertices[offset++]=y;
+      const sample=(row+1)*samplePitch+col+1;
+      vertices[offset++]=heightSamples[sample];
+      for(let k=0;k<3;k++)vertices[offset++]=(a[k]+(b[k]-a[k])*u)*(1-v)+(d[k]+(c[k]-d[k])*u)*v;
+      const dx=heightSamples[sample-1]-heightSamples[sample+1];
+      const dy=heightSamples[sample-samplePitch]-heightSamples[sample+samplePitch];
+      const dz=step*2,normalLength=Math.hypot(dx,dy,dz);
+      vertices[offset++]=dx/normalLength;
+      vertices[offset++]=dy/normalLength;
+      vertices[offset++]=dz/normalLength;
+    }
+    const buffer=gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
+    const mesh={buffer,count:total,material:1};
+    mesh.indices=gl.createBuffer();
+    mesh.sections=sections;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.indices);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices.subarray(0,total),gl.STATIC_DRAW);
+    return mesh;
   }
-  // Use the same triangle planes as the rendered terrain so dirt stays on the ground.
+  // The ATV and surface props use the same half-metre triangle planes as the near mesh.
   function drape(x,y) {
-    const gx=Math.max(0,Math.min(w-1.001,x/cell))/coarse;
-    const gy=Math.max(0,Math.min(h-1.001,y/cell))/coarse;
-    const a=Math.floor(gx)*coarse, b=Math.floor(gy)*coarse;
-    const tx=gx%1, ty=gy%1, i=b*w+a;
-    const z=heights[i], opposite=heights[i+coarse+w*coarse];
-    const side=tx>ty?heights[i+coarse]:heights[i+w*coarse];
-    const high=Math.max(tx,ty), low=Math.min(tx,ty);
-    return (z*(1-high)+side*(high-low)+opposite*low)*reliefScale/100;
+    const gx=Math.max(0,Math.min((w-1)*cell-.001,x))/terrainStep;
+    const gy=Math.max(0,Math.min((h-1)*cell-.001,y))/terrainStep;
+    const tx=gx%1,ty=gy%1,a=Math.floor(gx)*terrainStep,b=Math.floor(gy)*terrainStep;
+    const top=terrainHeight(a,b);
+    if(tx===0&&ty===0)return top;
+    const diagonal=terrainHeight(a+terrainStep,b+terrainStep);
+    const side=tx>ty?terrainHeight(a+terrainStep,b):terrainHeight(a,b+terrainStep);
+    const high=Math.max(tx,ty),low=Math.min(tx,ty);
+    return top*(1-high)+side*(high-low)+diagonal*low;
   }
   const bridgeA=gpsToLocal(45.857468,-79.537661),bridgeB=gpsToLocal(45.857533,-79.537923);
   const bridgeLength=Math.hypot(bridgeB[0]-bridgeA[0],bridgeB[1]-bridgeA[1]);
@@ -863,22 +945,98 @@ function start() {
   function rideHeight(x,y) {
     return onBridge(x,y)?deckHeight(...bridgeLocal(x,y)):drape(x,y);
   }
-  function buildTrail(samples) {
+  function gravelCell(x,y) {
+    return x>=0&&x<trailWidth&&y>=0&&y<trailHeight&&gravelCells.has(y*trailWidth+x);
+  }
+  function gravelCoverage(x,y) {
+    // Convolve the half-metre mask with a cubic kernel, then trace its half-coverage line.
+    const weights=t=>[(1-t)**3/6,(4-6*t*t+3*t**3)/6,(1+3*t+3*t*t-3*t**3)/6,t**3/6];
+    const ix=Math.floor(x),iy=Math.floor(y),wx=weights(x-ix),wy=weights(y-iy);
+    let cover=0;
+    for(let row=0;row<4;row++)for(let col=0;col<4;col++) {
+      if(gravelCell(ix+col-1,iy+row-1))cover+=wx[col]*wy[row];
+    }
+    return cover;
+  }
+  function buildTrail(cx,cy,samples) {
     const trails=[],covered=[],open=[],roadDetails=[];
-    for(const [px,py] of samples) {
-    const x=px/trailCell,y=py/trailCell;
-    const point=(dx,dy)=>{
-      const xx=(x+dx)*trailCell,yy=(y+dy)*trailCell;
-      return [xx,yy,drape(xx,yy)+.035];
+    const gravelCandidates=new Set(),cellsPerChunk=chunkMeters/trailCell;
+    const left=cx*cellsPerChunk,bottom=cy*cellsPerChunk;
+    const right=left+cellsPerChunk,top=bottom+cellsPerChunk;
+    function enroll(x,y) {
+      for(let row=Math.max(bottom,y-1);row<=Math.min(top-1,y+1);row++) {
+        for(let col=Math.max(left,x-1);col<=Math.min(right-1,x+1);col++) {
+          if(col>=0&&col<trailWidth&&row>=0&&row<trailHeight)gravelCandidates.add(row*trailWidth+col);
+        }
+      }
+    }
+    const target=(x,y,distance)=>distance>3.85?trails:
+      unwooded(x,y)||inCamp(x,y)?open:covered;
+    const roadVertex=(x,y,lift)=>{
+      const px=x*trailCell,py=y*trailCell;
+      return [px,py,drape(px,py)+lift];
     };
-    const shade=.93+.027*Math.sin(px*.8+py*.6);
-      const distance=approachDistance(px,py),gravel=gravelAt(px,py);
-      const tint=gravel?[.48,.46,.42]:[.47,.353,.265];
-      const detailed=distance<=3.85;
-      const vertices=detailed?(unwooded(px,py)||inCamp(px,py)?open:covered):trails;
-      const edgeDust=detailed&&distance>2.4?Math.min(.055,(distance-2.4)*.035):0;
-      quad(vertices,point(-.5,-.5),point(.5,-.5),point(.5,.5),point(-.5,.5),tint.map(c=>c*(shade-edgeDust)));
-      if(detailed)addRoadDetails(roadDetails,px,py,gravel,distance);
+    for(const [px,py] of samples) {
+      const x=px/trailCell,y=py/trailCell,distance=approachDistance(px,py),gravel=gravelAt(px,py);
+      if(gravel)enroll(x,y);
+      else {
+        const tint=[.47,.353,.265].map(c=>c*(.93+.027*Math.sin(px*.8+py*.6)));
+        quad(target(px,py,distance),roadVertex(x-.5,y-.5,.035),roadVertex(x+.5,y-.5,.035),
+          roadVertex(x+.5,y+.5,.035),roadVertex(x-.5,y+.5,.035),tint);
+      }
+      if(distance<=3.85&&(!gravel||gravelCoverage(x,y)>.68))
+        addRoadDetails(roadDetails,px,py,gravel,distance);
+    }
+    // Each chunk owns its tiles, including the small part of the contour crossing a seam.
+    for(let x=left-1;x<=right;x++)for(const y of [bottom-1,top])if(gravelCell(x,y))enroll(x,y);
+    for(let y=bottom;y<top;y++)for(const x of [left-1,right])if(gravelCell(x,y))enroll(x,y);
+    const shadeAt=(x,y,cover)=>{
+      const variation=.95+.020*Math.sin(x*.41+y*.30);
+      const shoulder=Math.max(0,Math.min(1,(cover-.5)*3.4));
+      return [.419+.061*shoulder,.381+.079*shoulder,.328+.092*shoulder].map(c=>c*variation);
+    };
+    function gravelVertex(x,y,cover) {
+      return [...roadVertex(x,y,.043),...shadeAt(x,y,cover)];
+    }
+    function clipGravel(out,a,b,c) {
+      const clipped=[];
+      let previous=c;
+      for(const next of [a,b,c]) {
+        const from=previous[2]>=.5,to=next[2]>=.5;
+        if(from!==to) {
+          const t=(.5-previous[2])/(next[2]-previous[2]);
+          clipped.push([previous[0]+(next[0]-previous[0])*t,previous[1]+(next[1]-previous[1])*t,.5]);
+        }
+        if(to)clipped.push(next);
+        previous=next;
+      }
+      if(clipped.length>=3) {
+        const verts=clipped.map(v=>gravelVertex(...v));
+        out.push(...verts[0],...verts[1],...verts[2]);
+        if(verts.length===4)out.push(...verts[0],...verts[2],...verts[3]);
+      }
+    }
+    for(const key of gravelCandidates) {
+      const x=key%trailWidth,y=Math.floor(key/trailWidth);
+      const px=x*trailCell,py=y*trailCell,vertices=target(px,py,approachDistance(px,py));
+      let solid=true;
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)solid&&=gravelCell(x+dx,y+dy);
+      if(solid) {
+        const a=gravelVertex(x-.5,y-.5,1),b=gravelVertex(x+.5,y-.5,1);
+        const c=gravelVertex(x+.5,y+.5,1),d=gravelVertex(x-.5,y+.5,1);
+        vertices.push(...a,...b,...c,...a,...c,...d);
+        continue;
+      }
+      const edge=[];
+      for(let row=0;row<=4;row++)for(let col=0;col<=4;col++) {
+        const gx=x-.5+col*.25,gy=y-.5+row*.25;
+        edge.push([gx,gy,gravelCoverage(gx,gy)]);
+      }
+      for(let row=0;row<4;row++)for(let col=0;col<4;col++) {
+        const i=row*5+col,a=edge[i],b=edge[i+1],c=edge[i+6],d=edge[i+5];
+        clipGravel(vertices,a,b,c);
+        clipGravel(vertices,a,c,d);
+      }
     }
     return [[trails,2],[covered,6],[open,7],[roadDetails,0]].filter(([vertices])=>vertices.length)
       .map(([vertices,material])=>upload(vertices,material));
@@ -1180,14 +1338,8 @@ function start() {
     const savedSeed=seed;
     if(!chunk) {
       seed=(Math.imul(cx+13,83492791)^Math.imul(cy+37,19349663))>>>0;
-      const stride=detail?1:2;
-      chunk={cx,cy,trees:[],clearTrees:[],stride,ground:buildGround(cx,cy,stride),trail:buildTrail(samples),woods:null};
+      chunk={cx,cy,trees:[],clearTrees:[],ground:buildGround(cx,cy),trail:buildTrail(cx,cy,samples),woods:null};
       mapChunks.set(key,chunk);
-    }
-    if(detail&&chunk.stride!==1) {
-      gl.deleteBuffer(chunk.ground.buffer);
-      chunk.ground=buildGround(cx,cy,1);
-      chunk.stride=1;
     }
     if(trees&&!chunk.woods) {
       seed=(Math.imul(cx+11,73856093)^Math.imul(cy+17,19349663))>>>0;
@@ -1209,7 +1361,8 @@ function start() {
     for(let yy=Math.max(0,cy-4);yy<=Math.min(Math.floor((h-1)/chunkSide),cy+4);yy++) {
       for(let xx=Math.max(0,cx-4);xx<=Math.min(Math.floor((w-1)/chunkSide),cx+4);xx++) {
         const distance=Math.hypot(x-(xx+.5)*chunkMeters,y-(yy+.5)*chunkMeters);
-        if(distance<300)local.push(getChunk(xx,yy,distance<193,distance<172));
+        if(distance>=300)continue;
+        local.push(getChunk(xx,yy,distance<193,distance<172));
       }
     }
     return local;
@@ -1217,7 +1370,7 @@ function start() {
   function releaseFarChunks(x,y) {
     for(const [key,chunk] of mapChunks) {
       if(Math.hypot(x-(chunk.cx+.5)*chunkMeters,y-(chunk.cy+.5)*chunkMeters)<335)continue;
-      for(const mesh of [chunk.ground,...chunk.trail,chunk.woods,chunk.roadShadows,chunk.groundCover])if(mesh)gl.deleteBuffer(mesh.buffer);
+      for(const mesh of [chunk.ground,...chunk.trail,chunk.woods,chunk.roadShadows,chunk.groundCover])if(mesh)deleteMesh(mesh);
       for(const tree of chunk.trees) {
         const address=treeKey(tree.x,tree.y);
         const list=trunks.get(address).filter(other=>other!==tree);
@@ -2234,6 +2387,7 @@ function start() {
     if(!Object.hasOwn(vehicles,vehicleSelect.value))return;
     vehicleType=vehicleSelect.value;
     state.vx=state.vy=state.speed=state.gas=state.wheelie=state.wheelSpin=0;
+    state.slideDirection=0;
     state.bodyZ=null;
   };
   const meshes=[stand,null,null,features,camp,yard,campDirt].map((vertices,i)=>vertices?upload(vertices,i===5?2:i===6?1:i===4?11:0):null);
@@ -2718,9 +2872,9 @@ function start() {
     for(let y=minY;y<=maxY;y++)for(let x=minX;x<=maxX;x++) {
       const chunk=mapChunks.get(chunkKey(x,y));
       if(!chunk)continue;
-      gl.deleteBuffer(chunk.ground.buffer);
+      deleteMesh(chunk.ground);
       seed=(Math.imul(x+13,83492791)^Math.imul(y+37,19349663))>>>0;
-      chunk.ground=buildGround(x,y,chunk.stride);
+      chunk.ground=buildGround(x,y);
       for(const tree of chunk.trees) {
         tree.inClearing=unwooded(tree.x,tree.y);
         if(tree.inClearing){fadingTrees.delete(tree);tree.opacity=1;}
@@ -3184,7 +3338,7 @@ function start() {
     orbit.zoom=Math.max(.29,Math.min(2.25,orbit.zoom*Math.exp(step)));
   },{passive:false});
   function reset() {
-    Object.assign(state,{x:spawn[0],y:spawn[1],heading:startingLocations[selectedStart].pose[2],speed:0,vx:0,vy:0,wheelSpin:0,wheelie:0,gas:0,bodyZ:null,cameraZ:null,pitch:0,roll:0,steering:0});
+    Object.assign(state,{x:spawn[0],y:spawn[1],heading:startingLocations[selectedStart].pose[2],speed:0,vx:0,vy:0,wheelSpin:0,wheelie:0,gas:0,bodyZ:null,cameraZ:null,pitch:0,roll:0,steering:0,slideDirection:0});
     input.clear();
     resetCamera();
     message.hidden=true;
@@ -3232,7 +3386,7 @@ function start() {
     state.gas+=(requested-state.gas)*(1-Math.exp(-dt*(requested?3.2:12)));
     const speed=Math.hypot(state.vx,state.vy);
     const rolling=(onTrail?.35:1.05)+speed*(onTrail?.25:.38)+Math.abs(steer)*speed*.16;
-    const brakeForce=handbrake?(Math.abs(steer)>.1?5.2:9.4):directionalBrake?7.2:0;
+    const brakeForce=directionalBrake?7.2:0;
     const fadeSpeed=boost?17.2:light?4.25:14.1;
     const drag=rolling+Math.max(0,Math.abs(forwardSpeed)-fadeSpeed)*5.4+brakeForce;
     const reduced=Math.sign(forwardSpeed)*Math.max(0,Math.abs(forwardSpeed)-drag*dt);
@@ -3245,14 +3399,22 @@ function start() {
     let forward=reduced+(braking?0:drive-(throttle||speed>.25?gravity:0))*dt;
     forward=Math.max(-4.4,Math.min(18,forward));
 
-    // The vehicle can rotate while momentum continues along its previous path.
+    // Keep the entry direction through a drift so yaw does not reverse at 90 degrees.
+    if(!handbrake)state.slideDirection=0;
+    else if(!state.slideDirection)state.slideDirection=Math.sign(forwardSpeed)||1;
     const turning=steer*spec.steering*(1.57-.86*Math.min(1,speed/17))*Math.min(1,Math.abs(forward)/1.8);
-    const yaw=turning*Math.sign(forward)*(handbrake&&speed>2.3?1.82:1)*(1-state.wheelie*.80);
-    const turn=yaw*dt;
-    const c=Math.cos(turn),s=Math.sin(turn);
-    const projected=forward*c+sideSpeed*s;
-    const side=sideSpeed*c-forward*s;
-    const grip=handbrake?.78:onTrail?7.4-Math.min(3.1,speed*.19):4.6-Math.min(2.15,speed*.18);
+    const pivot=handbrake?steer*spec.steering*state.slideDirection*
+      Math.min(1,speed/3.2)*(.92+1.63*Math.min(1,speed/12)):0;
+    const yaw=(handbrake?pivot:turning*Math.sign(forward))*(1-state.wheelie*.80);
+    const turn=yaw*dt,c=Math.cos(turn),s=Math.sin(turn);
+    const sliding=handbrake&&steer!==0;
+    const stopRate=sliding?(onTrail?3.5:4.5)+speed*.077:9.4+speed*.18;
+    const momentum=handbrake?Math.max(0,1-stopRate*dt/Math.max(.01,speed)):1;
+    const along=(handbrake?forwardSpeed:forward)*momentum,across=sideSpeed*momentum;
+    const projected=along*c+across*s;
+    const side=across*c-along*s;
+    const grip=handbrake?(sliding?.83-.64*Math.min(1,speed/14):1.3):
+      onTrail?7.4-Math.min(3.1,speed*.19):4.6-Math.min(2.15,speed*.18);
     const lateral=side*Math.exp(-grip*dt);
     state.heading=(state.heading+turn)%(2*Math.PI);
     const nx=Math.cos(state.heading),ny=Math.sin(state.heading);
